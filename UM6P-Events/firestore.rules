@@ -1,0 +1,53 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function universityStudent() {
+      return signedIn()
+        && request.auth.token.email != null
+        && request.auth.token.email.matches('^[^@]+@um6p\\.ma$');
+    }
+
+    match /events/{eventId} {
+      allow read: if universityStudent();
+      allow create, delete: if false;
+
+      // Le compteur ne peut être modifié que dans la transaction qui crée le vote.
+      allow update: if universityStudent()
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['yesVotes', 'noVotes', 'updatedAt'])
+        && request.resource.data.yesVotes is int
+        && request.resource.data.noVotes is int
+        && request.resource.data.yesVotes == resource.data.yesVotes
+          + (getAfter(/databases/$(database)/documents/votes/$(eventId + "_" + request.auth.uid)).data.vote == 'yes' ? 1 : 0)
+        && request.resource.data.noVotes == resource.data.noVotes
+          + (getAfter(/databases/$(database)/documents/votes/$(eventId + "_" + request.auth.uid)).data.vote == 'no' ? 1 : 0)
+        && getAfter(/databases/$(database)/documents/votes/$(eventId + "_" + request.auth.uid)).data.userId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/votes/$(eventId + "_" + request.auth.uid)).data.eventId == eventId;
+    }
+
+    match /votes/{voteId} {
+      allow read: if universityStudent() && resource.data.userId == request.auth.uid;
+      allow create: if universityStudent()
+        && request.resource.data.keys().hasOnly(['eventId', 'userId', 'vote', 'createdAt'])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.vote in ['yes', 'no']
+        && voteId == request.resource.data.eventId + '_' + request.auth.uid
+        && !exists(/databases/$(database)/documents/votes/$(voteId));
+      allow update, delete: if false;
+    }
+
+    match /users/{userId}/votes/{eventId} {
+      allow read: if universityStudent() && request.auth.uid == userId;
+      allow create: if universityStudent()
+        && request.auth.uid == userId
+        && request.resource.data.eventId == eventId
+        && request.resource.data.vote in ['yes', 'no']
+        && !exists(/databases/$(database)/documents/users/$(userId)/votes/$(eventId));
+      allow update, delete: if false;
+    }
+  }
+}
